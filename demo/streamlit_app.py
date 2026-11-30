@@ -1,6 +1,9 @@
 from pathlib import Path
 from itertools import islice
 from time import perf_counter
+from html import escape
+import re
+from textwrap import shorten
 import pickle
 import sys
 
@@ -58,6 +61,14 @@ st.html("""
 [data-testid="stMetricValue"] {font-variant-numeric:tabular-nums;letter-spacing:-.04em}
 [data-testid="stMetric"] {border-top:3px solid #19816f}
 .stTabs [role="tab"] {font-weight:650}
+[class*="st-key-resultcard_"] {flex:1 1 260px!important;min-width:min(250px,100%)!important;
+ border-top:4px solid #36aa90!important;background:linear-gradient(145deg,rgba(57,164,143,.09),transparent 65%);transition:box-shadow .18s}
+[class*="st-key-resultcard_"]:focus-within,[class*="st-key-resultcard_"]:hover {box-shadow:0 6px 22px rgba(20,115,110,.18)}
+.result-meta {display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:.77rem;font-weight:650}
+.result-topic {background:#164e50;color:#d5fff0;border-radius:20px;padding:4px 10px}
+.result-title {font:650 1.28rem/1.24 system-ui;margin:1rem 0 .65rem}
+.result-preview {line-height:1.55;font-size:.96rem}
+.result-preview mark {background:#f5dc95;color:#302610;border-radius:3px;padding:0 2px}
 </style>
 """)
 with st.container(key="masthead"):
@@ -104,7 +115,57 @@ def reset():
     state.question = ""
 
 
-search_tab, activity_tab, archive_tab = st.tabs(["Search workspace", "Session activity", "Browse archive"])
+state.setdefault("saved_posts", [])
+
+
+def toggle_saved(pos):
+    if pos in state.saved_posts:
+        state.saved_posts.remove(pos)
+    else:
+        state.saved_posts.append(pos)
+
+
+def excerpt_parts(pos):
+    text = re.sub(r"^Archive-name:.*?\$\s*", "", documents[pos].strip(), count=1, flags=re.S) if "Last-modified:" in documents[pos][:180] else documents[pos]
+    text = re.sub(r"^Date:.*?\$\s*", "", text.strip())
+    words = " ".join(text.split()) or "Archive post"
+    lead = re.split(r"(?<=[.!?])\s|\sInformation on\b", words, maxsplit=1)[0]
+    title = shorten(lead, width=86, placeholder="…")
+    remainder = words[len(title.rstrip("…")):].lstrip(" .,;:–-")
+    return title, shorten(remainder, width=215, placeholder="…")
+
+
+def highlight(text, query):
+    tokens = {word for word in re.findall(r"\w+", query) if len(word) > 3}
+    if not tokens:
+        return escape(text)
+    pattern = r"\b(" + "|".join(re.escape(word) for word in tokens) + r")\b"
+    parts = re.split(pattern, text, flags=re.I)
+    return "".join(f"<mark>{escape(part)}</mark>" if i % 2 else escape(part) for i, part in enumerate(parts))
+
+
+@st.dialog("Post reader", width="large")
+def read_post(pos):
+    st.caption(f"{topics[pos]} · Archive post {pos + 1}")
+    st.text(documents[pos])
+
+
+def post_card(pos, context, rank=None, query=""):
+    title, snippet = excerpt_parts(pos)
+    with st.container(key=f"resultcard_{context}_{pos}", border=True):
+        label = f"Rank {rank:02d}" if rank else f"Post {pos + 1}"
+        st.html(f'<div class="result-meta"><span>{label}</span><span class="result-topic">{escape(topics[pos])}</span></div>'
+                f'<h3 class="result-title">{escape(title)}</h3><div class="result-preview">{highlight(snippet, query)}</div>')
+        with st.container(horizontal=True):
+            if st.button("Read post", key=f"read_{context}_{pos}", icon=":material/menu_book:"):
+                read_post(pos)
+            saved = pos in state.saved_posts
+            st.button("Remove" if saved else "Save", key=f"save_{context}_{pos}",
+                      icon=":material/bookmark:" if saved else ":material/bookmark_add:",
+                      on_click=toggle_saved, args=(pos,))
+
+
+search_tab, saved_tab, activity_tab, archive_tab = st.tabs(["Search workspace", "Reading list", "Session activity", "Browse archive"])
 with search_tab:
     with st.container(border=True):
         st.subheader("Search the archive")
@@ -131,15 +192,21 @@ with search_tab:
         else:
             st.info("Cache miss · retrieved from the FAISS index")
         st.caption(f"{len(event['matches'])} ranked posts · Cache cluster {event['cluster']} · {event['ms']:.0f} ms")
-        for rank, pos in enumerate(event["matches"], 1):
-            with st.container(border=True):
-                st.markdown(f"**{rank:02d}　{topics[pos]}**")
-                body = documents[pos].strip()
-                st.text(" ".join(body.split())[:320] + ("…" if len(" ".join(body.split())) > 320 else ""))
-                with st.expander(f"Read post {pos + 1}"):
-                    st.text(body)
+        with st.container(horizontal=True, gap="medium"):
+            for rank, pos in enumerate(event["matches"], 1):
+                post_card(pos, "search", rank, event["query"])
     else:
         st.caption(f"{len(documents):,} indexed posts · Up to 3 results per query · Ranked by MiniLM embedding distance")
+
+with saved_tab:
+    st.subheader("Reading list")
+    if state.saved_posts:
+        st.caption(f"{len(state.saved_posts)} saved in this session")
+        with st.container(horizontal=True, gap="medium"):
+            for pos in reversed(state.saved_posts):
+                post_card(pos, "saved")
+    else:
+        st.info("Select Save on a search result to keep it here during this session.")
 
 with activity_tab:
     st.subheader("Session activity")
