@@ -4,6 +4,8 @@
 
 This repository contains a lightweight semantic search system with a custom semantic cache built from first principles using the **20 Newsgroups dataset**.
 
+**[Try the Semantic Search demo ↗](https://hawkayee-semantic-search.streamlit.app/)**
+
 The system integrates:
 
 * SentenceTransformer embeddings
